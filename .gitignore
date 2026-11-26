@@ -1,0 +1,5 @@
+node_modules/
+secret.env
+*.env
+*.local
+.DS_Store

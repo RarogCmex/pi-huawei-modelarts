@@ -1,0 +1,38 @@
+{
+  "name": "pi-huawei-modelarts",
+  "version": "0.1.0",
+  "description": "Huawei ModelArts MaaS provider for pi — two region-scoped hosts (CN Guiyang / HK), curated chat catalog with measured caps, Bearer API-key auth with region switch, live /v2/models overlay, readable ModelArts error layer.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "keywords": [
+    "pi-package",
+    "pi",
+    "pi-coding-agent",
+    "huawei",
+    "modelarts",
+    "maas",
+    "openai-compat"
+  ],
+  "scripts": {
+    "test": "node --test --import ./test/no-network.ts 'test/*.test.ts'",
+    "typecheck": "tsc -p tsconfig.json",
+    "check": "npm run typecheck && npm test",
+    "live": "node live/check.ts"
+  },
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  }
+}
