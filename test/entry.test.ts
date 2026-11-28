@@ -12,7 +12,7 @@ import test, { describe } from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import extension from "../index.ts";
 import { PROVIDER_ID, REGION_ENV_VAR, SURFACE_ENV_VAR } from "../models.ts";
-import { flattenLikeSdk, BODY_81003_HK, BODY_81004 } from "./fixtures.ts";
+import { flattenLikeSdk, BODY_81003_HK, BODY_81004, ERROR_502_CLOUDWAF_RECORDED } from "./fixtures.ts";
 
 type Handler = (event: any, context?: any) => any;
 
@@ -147,6 +147,34 @@ describe("extension wiring", () => {
     // a successful turn gets nothing
     const ok = run(handlers, "turn_end", { outcome: "success", message: {}, entries: [] }, { hasUI: true });
     assert.equal(ok, undefined);
+  });
+
+  test("turn_end gives the recorded CloudWAF 502 its own help entry, not the key advice", () => {
+    const { pi, handlers } = fakePi();
+    extension(pi);
+
+    const tui = runTurn(handlers, ERROR_502_CLOUDWAF_RECORDED, { hasUI: true });
+    assert.match(tui.message.errorMessage as string, /CloudWAF/);
+    const entries = (tui.turnResult?.entries ?? []) as { customType?: string; content?: string }[];
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].customType, "modelarts-gateway-help");
+    assert.match(String(entries[0].content), /not your key/, "no key rotation advice on an edge 5xx");
+
+    // dedupe is keyed on the gateway customType, so a credential entry (or a
+    // re-emit) cannot swallow it
+    const again = runTurn(handlers, ERROR_502_CLOUDWAF_RECORDED, {
+      hasUI: true,
+      entries: tui.turnResult.entries,
+    });
+    assert.equal(again.turnResult, undefined);
+
+    // print mode stays silent, exactly like the credential path
+    assert.equal(runTurn(handlers, ERROR_502_CLOUDWAF_RECORDED, { hasUI: false }).turnResult, undefined);
+
+    // and the credential entry is still what an auth failure gets
+    const auth = runTurn(handlers, flattenLikeSdk(401, BODY_81003_HK), { hasUI: true });
+    const authEntries = (auth.turnResult?.entries ?? []) as { customType?: string }[];
+    assert.equal(authEntries[0].customType, "modelarts-error-help");
   });
 
   test("before_provider_request syncs the toggle only for our provider and only for off", () => {

@@ -3,7 +3,8 @@
 pi provider plugin for **Huawei ModelArts MaaS** — registers the provider id
 `modelarts` with a curated, measured catalog over the OpenAI-compatible chat
 surface, Bearer API-key auth with a region switch, a live `/v2/models` overlay,
-and a readable ModelArts error layer.
+a readable ModelArts error layer, and a transparent re-issue of the edge's own
+5xx HTML pages (CloudWAF).
 
 ## Regions and keys
 
@@ -23,6 +24,7 @@ export HUAWEI_MODELARTS_REGION=cn        # or hk; default cn
 export HUAWEI_MODELARTS_SURFACE=openai   # openai (default, /openai/v1) | v1 | v2 — all exist on both hosts
 export HUAWEI_MODELARTS_BASE_URL=…       # wholesale override (proxy/mirror)
 export HUAWEI_MODELARTS_CNY_PER_USD=6.7252  # FX override; default is the house rate 6.7252 (2026-09-15)
+export HUAWEI_MODELARTS_TRANSPORT_RETRY=1     # 0|false|off|no disables the edge-5xx re-issue (default on)
 ```
 
 Auth is `Authorization: Bearer <key>` (an `x-api-key` header is additionally
@@ -141,13 +143,67 @@ from the composed string — S33, asserted in tests):
 - `81004` → key accepted but no access to that model (per-key whitelist; measured
   for openpangu-2.1-pro / openpangu-2.0-pro / glm.5.2-arkts-spark with the CN key);
 - `81009` → id not callable on this region/surface (listing ≠ callable);
-- 429 (`81101`/`81111`/`81116`) → left alone, stays retryable (asserted).
+- 429 (`81101`/`81111`/`81116`) → left alone, stays retryable (asserted);
+- edge 5xx (CloudWAF's own HTML page) → names the edge, states that the key is
+  fine and that nothing is billed, and keeps `HTTP 502` in our own text so pi
+  still classifies the message as retryable. Measured 2026-11-28: nine turns of
+  one session surfaced a byte-identical
+  `502 <html>…<hr><center>CloudWAF</center>…` on a working key and the same
+  model, i.e. the WAF could not reach the backend.
 
-A persistent help entry is appended in the TUI only (`ctx.hasUI`-gated, deduped)
-so `pi -p` still prints the rewritten error on the last assistant message.
+A persistent help entry is appended in the TUI only (`ctx.hasUI`-gated, deduped
+on `customType`) so `pi -p` still prints the rewritten error on the last
+assistant message. There are two entries: the credential/model one and a
+separate edge-5xx one — "keys are region-scoped, check the region" is the wrong
+advice for a CloudWAF 502, where the key was never the problem.
+
+### Transparent transport retry (edge 5xx)
+
+pi's providers receive an `options.fetch` that pi-ai hands to the OpenAI SDK
+(measured, pi-ai 1.7.0: `dist/api/openai-completions.js:136` →
+`createClient(…, options?.fetch, …)`, `:501` → `new OpenAI({ fetch })`). The
+plugin wraps that fetch (`retry.ts`) and re-issues `500/502/503/504/520/524/525`
+**before a stream exists** — nothing is duplicated on the wire, and the turn
+survives a short edge flap instead of failing. Two retries per request (2 s → 4 s,
+`retry-after` honored but floored at 2 s and capped at 20 s); pi's own turn retry
+still sits above with 2/4/8 s, so both layers answer different questions.
+
+429 is deliberately **not** retried here: pi's turn retry already covers it with
+a larger backoff, and the error layer deliberately leaves the MaaS throttles as
+pi sees them.
+
+A 502 means the WAF never reached the backend, so no generation was billed. If a
+backend did process a request whose answer was lost, the replay is billed twice —
+accepted: the alternative is a failed turn the user re-sends anyway.
+
+```bash
+HUAWEI_MODELARTS_TRANSPORT_RETRY=0            # disable the re-issue entirely
+HUAWEI_MODELARTS_TRANSPORT_RETRY_DEBUG=1      # one stderr line per re-issue
+```
+
+The TUI gets one notice per status per 10 s while a re-issue is in flight (a
+flapping edge must not fill the screen), and `turn_end` appends the edge-5xx help
+entry if the budget still runs out.
 
 ## Verification log
 
+- **2026-11-28, offline (edge-5xx layer)**: `npm run typecheck` clean (pi 1.7.0,
+  pi-ai 1.7.0 via `node scripts/link-pi.mjs`); `npm test` **181/181 pass**. New:
+  the recorded CloudWAF page from session `01a221a2-80cc-7` classifies as
+  retryable **before and after** the rewrite (pi's real
+  `isRetryableAssistantError`), is never an overflow trigger, a 5xx carrying a
+  ModelArts code stays with the vendor rewrite, the retry delay honors
+  `retry-after` / floors it / caps it, the budget stops at two retries, the
+  request body is byte-identical across attempts, a `429` is never retried at
+  the transport, the off switch returns the adapter untouched, the deferred
+  members survive the wrap, and a double wrap does not stack two retry layers.
+- **2026-11-28, `npm run e2e:edge` (localhost)**: pi-ai's REAL
+  `openai-completions` adapter + OpenAI SDK + the wrapped streams, against a
+  local server playing the edge: two recorded CloudWAF `502` pages → the request
+  is re-issued twice with a byte-identical body and the turn finishes `OK`; a
+  server that never recovers → the transport budget is spent exactly
+  (`2` re-issues), the adapter emits `502 <html>…`, the rewrite classifies it as
+  the edge's page, keeps the original, and pi's classifier still says retryable.
 - **2026-11-27, offline**: `npm run typecheck` clean (pi 1.6.1, pi-ai 1.6.1 via
   `node scripts/link-pi.mjs`); `npm test` **162/162 pass** — includes the
   no-network preload, a wire-format audit driving pi's real adapter over every
@@ -185,6 +241,13 @@ so `pi -p` still prints the rewritten error on the last assistant message.
 
 ## Not verified (what a live key should still check)
 
+- The transport retry against a REAL CloudWAF flap: the rewrite is measured
+  (nine recorded turns) and the retry path is proven end-to-end against a
+  simulated edge through pi-ai's real adapter (`npm run e2e:edge`), but a real
+  flap cannot be reproduced on demand — the first live one is the proof.
+  `HUAWEI_MODELARTS_TRANSPORT_RETRY_DEBUG=1` prints one stderr line per re-issue
+  (`attempt N of 2, delay Ms`), and a turn that survives a flap shows the TUI
+  notice.
 - Context-window **overflow wording** (the compaction rewrite is pattern-based,
   no recorded body) — one deliberately oversized prompt, rejected, would settle
   it; overshoot ~10× the window so rejection is near-certain.
@@ -205,8 +268,9 @@ so `pi -p` still prints the rewritten error on the last assistant message.
 
 ```bash
 node scripts/link-pi.mjs     # symlink pi's own packages (machine-specific, gitignored)
-npm run typecheck            # tsc -p tsconfig.json against pi 1.6.1 types
+npm run typecheck            # tsc -p tsconfig.json against pi's types
 npm test                     # offline suite, no-network preload included
+npm run e2e:edge             # localhost HTTP server + pi-ai's REAL adapter: 502 → re-issue → success
 npm run live -- --env-file /path/to/secret.env   # live harness, ledgered
 ```
 

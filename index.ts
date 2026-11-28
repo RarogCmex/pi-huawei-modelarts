@@ -11,18 +11,23 @@
  *
  * Wired here:
  *   - message_end: ModelArts-envelope error rewrites (overflow → compaction
- *     marker, 81002/81003 auth, 81004 no-access, 81009 invalid model), all
- *     guarded to this provider's messages and all keeping the original text.
+ *     marker, 81002/81003 auth, 81004 no-access, 81009 invalid model, and the
+ *     edge's own CloudWAF 5xx HTML page), all guarded to this provider's
+ *     messages and all keeping the original text.
  *   - turn_end: persistent help entry in the TUI only (the ctx.hasUI gate is
  *     load-bearing — an entry after an errored assistant message makes `pi -p`
- *     print nothing).
+ *     print nothing). Two entries: the credential/model one and a separate
+ *     edge-5xx one, because "check your region-scoped key" is the wrong advice
+ *     for a CloudWAF 502 (the key is fine — errors.ts:isGatewayError).
  *   - before_provider_request: adds `chat_template_kwargs.thinking:false` when
  *     pi sends `reasoning_effort:"none"` (the off level) — the measured off
  *     switch on the OpenAI surface. Never fires for openpangu (pi's
  *     chat-template format emits the toggle itself) or glm-5.3 (forced
  *     thinker, no reasoning_effort is ever sent).
  *   - session_start: warns when HUAWEI_MODELARTS_REGION/SURFACE hold an
- *     unrecognized value (there is no notify at registration — pitfalls P52).
+ *     unrecognized value (there is no notify at registration — pitfalls P52),
+ *     and hands the transport-retry layer a notifier so a re-issued 5xx says so
+ *     in the TUI instead of looking like a hang (retry.ts).
  */
 
 // NOTE on this import: pi's extension loader aliases the bare
@@ -41,10 +46,42 @@ import {
   resolveRegion,
   resolveSurface,
 } from "./models.ts";
-import { rewriteErrorMessage, shouldRewrite, syncThinkingToggle } from "./errors.ts";
+import { rewriteErrorMessage, shouldRewrite, syncThinkingToggle, isGatewayError } from "./errors.ts";
+import { withTransportRetry, DEFAULT_TRANSPORT_RETRY, transportRetryDebug } from "./retry.ts";
 import { buildModelArtsProvider } from "./provider.ts";
 
 export default function (pi: ExtensionAPI) {
+  // The transport-retry layer lives below pi's events (it wraps the provider's
+  // fetch), so the only way it can speak is through a notifier handed over at
+  // session start. Without it a 502 flap looks like a hang: pi itself prints
+  // nothing while a request is being re-issued.
+  let notify: ((message: string, type?: "info" | "warning" | "error") => void) | undefined;
+  const lastRetryNotify = new Map<number, number>();
+  const retryConfig = {
+    ...DEFAULT_TRANSPORT_RETRY,
+    onRetryScheduled: (info: { attempt: number; status: number; delayMs: number }) => {
+      const seconds = Math.max(1, Math.round(info.delayMs / 1000));
+      if (transportRetryDebug()) {
+        console.error(
+          `[${PROVIDER_ID}] edge ${info.status}: re-issuing (attempt ${info.attempt} of ` +
+            `${DEFAULT_TRANSPORT_RETRY.maxRetries}, in ${seconds}s)`,
+        );
+      }
+      // One toast per status per 10 s: a flapping edge must not turn the whole
+      // screen into repeated notices, and the numbers are in the message.
+      const now = Date.now();
+      const last = lastRetryNotify.get(info.status);
+      if (last !== undefined && now - last < 10_000) return;
+      lastRetryNotify.set(info.status, now);
+      notify?.(
+        `${PROVIDER_ID}: the edge answered ${info.status} (CloudWAF) — re-issuing the request ` +
+          `(attempt ${info.attempt} of ${DEFAULT_TRANSPORT_RETRY.maxRetries}, in ${seconds}s). ` +
+          `The key is fine; nothing to rotate.`,
+        "info",
+      );
+    },
+  };
+
   pi.on("message_end", (event) => {
     const message = event.message;
     if (message.role !== "assistant") return;
@@ -70,19 +107,29 @@ export default function (pi: ExtensionAPI) {
       errorMessage?: string;
     };
     if (!shouldRewrite(msg)) return;
-    const customType = "modelarts-error-help";
+    // A CloudWAF 5xx has no credential cause: the generic "keys are
+    // region-scoped" entry would send the user to rotate a working key, so it
+    // gets its own entry and its own dedupe slot.
+    const gateway = isGatewayError(msg.errorMessage);
+    const customType = gateway ? "modelarts-gateway-help" : "modelarts-error-help";
     if (event.entries.some((e) => (e as { customType?: string }).customType === customType)) return;
+    const content = gateway
+      ? `ModelArts MaaS: the edge in front of the gateway (CloudWAF) answered a 5xx HTML ` +
+        `page — the request never reached the model, so this is not your key and not your ` +
+        `balance. It is transient: the plugin re-issues each request twice before pi's own ` +
+        `retry takes over. If it lasts more than a couple of minutes, switch region ` +
+        `(\`${REGION_ENV_VAR}=cn|hk\`) or model and send again.`
+      : `ModelArts MaaS: see the error above. Keys are region-scoped — check ` +
+        `\`${REGION_ENV_VAR}=cn|hk\` matches the key's region, then \`/login ${PROVIDER_ID}\` ` +
+        `or set HUAWEI_MODELARTS_API_KEY. Key management: ` +
+        `https://support.huaweicloud.com/intl/en-us/api-maas/CreateApiKeV2.html`;
     return {
       entries: [
         ...event.entries,
         {
           type: "custom_message",
           customType,
-          content:
-            `ModelArts MaaS: see the error above. Keys are region-scoped — check ` +
-            `\`${REGION_ENV_VAR}=cn|hk\` matches the key's region, then \`/login ${PROVIDER_ID}\` ` +
-            `or set HUAWEI_MODELARTS_API_KEY. Key management: ` +
-            `https://support.huaweicloud.com/intl/en-us/api-maas/CreateApiKeV2.html`,
+          content,
           display: true,
         },
       ],
@@ -102,6 +149,7 @@ export default function (pi: ExtensionAPI) {
 
   pi.on("session_start", (_event, ctx) => {
     if (!ctx.hasUI) return;
+    notify = (message, type) => ctx.ui.notify(message, type);
     const region = resolveRegion();
     if (!region.recognized) {
       ctx.ui.notify(
@@ -120,5 +168,9 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
-  pi.registerProvider(buildModelArtsProvider(openAICompletionsApi()));
+  // The wire surface is wrapped, not replaced: retry.ts re-issues a 5xx at the
+  // fetch level, before a stream exists (see its header for the recording).
+  pi.registerProvider(
+    buildModelArtsProvider(withTransportRetry(openAICompletionsApi(), retryConfig)),
+  );
 }

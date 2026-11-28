@@ -121,3 +121,15 @@ export const BODY_APIG_0101 = {
 export function flattenLikeSdk(status: number, body: unknown): string {
   return `${status}: ${JSON.stringify(body)}`;
 }
+
+/**
+ * The edge's own 5xx page, byte-copied from a real session (2026-11-28,
+ * session `01a221a2-80cc-7`, nine turns, identical text): what pi's
+ * `errorMessage` carried after CloudWAF answered a chat request with an HTML
+ * `502 Bad Gateway` page. This is the COMPOSED string pi stored (status + space
+ * + body, the SDK folded the body into the message), not a body we re-encode —
+ * a fixture typed by hand is how a false claim ships (see the header).
+ */
+export const ERROR_502_CLOUDWAF_RECORDED =
+  "502 <html>\r\n<head><title>502 Bad Gateway</title></head>\r\n<body>\r\n" +
+  "<center><h1>502 Bad Gateway</h1></center>\r\n<hr><center>CloudWAF</center>\r\n</body>\r\n</html>\r\n";

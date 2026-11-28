@@ -1,7 +1,7 @@
 {
   "name": "pi-huawei-modelarts",
-  "version": "0.1.0",
-  "description": "Huawei ModelArts MaaS provider for pi — two region-scoped hosts (CN Guiyang / HK), curated chat catalog with measured caps, Bearer API-key auth with region switch, live /v2/models overlay, readable ModelArts error layer.",
+  "version": "0.2.0",
+  "description": "Huawei ModelArts MaaS provider for pi — two region-scoped hosts (CN Guiyang / HK), curated chat catalog with measured caps, Bearer API-key auth with region switch, live /v2/models overlay, readable ModelArts error layer, and transparent re-issue of the edge's 5xx HTML pages (CloudWAF).",
   "type": "module",
   "license": "MIT",
   "engines": {
@@ -20,7 +20,8 @@
     "test": "node --test --import ./test/no-network.ts 'test/*.test.ts'",
     "typecheck": "tsc -p tsconfig.json",
     "check": "npm run typecheck && npm test",
-    "live": "node live/check.ts"
+    "live": "node live/check.ts",
+    "e2e:edge": "node scripts/edge-e2e.mjs"
   },
   "pi": {
     "extensions": [

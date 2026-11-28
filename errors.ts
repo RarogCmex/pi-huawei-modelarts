@@ -36,6 +36,10 @@
  *   4. clarifyInvalidModelError — 81009: the id is not callable on this
  *      region/surface (listing ≠ callable, measured: kimi-k3.1-pro,
  *      glm-5.3-flash, and the docs spelling glm-5.2-arkts-spark).
+ *   5. clarifyGatewayError — the edge's own 5xx HTML page (CloudWAF 502,
+ *      measured 2026-11-28). No vendor code exists in it, so this rewrite only
+ *      says who failed, that the key is fine, and that the request gets
+ *      re-issued (transport retry in retry.ts, then pi's turn retry).
  *
  * Rate limits (81101/81111/81116, HTTP 429) are deliberately NOT rewritten:
  * pi's retry catalog already matches the `429:` prefix and the vendor code, so
@@ -68,6 +72,39 @@ const NO_ACCESS_RE = /ModelArts\.81004\b|do not have access/i;
 
 /** 81009 — id not callable here. */
 const INVALID_MODEL_RE = /ModelArts\.81009\b|invalid model|model specified by the model parameter/i;
+
+/**
+ * Gateway 5xx from the edge, as recorded 2026-11-28 (session 01a221a2-80cc-7,
+ * nine turns, byte-identical): `502 <html>…<hr><center>CloudWAF</center>…`. The
+ * edge in front of MaaS answers with an HTML page, not a ModelArts envelope, so
+ * no vendor code exists to clarify — only the fact that it is the edge's own
+ * failure, that the key is fine, and that the request has to be re-issued.
+ *
+ * Two-part trigger on purpose. The status has to sit where the SDK puts it — at
+ * the start of the composed message (`502 <body>`), not merely somewhere in the
+ * text: the recorded page itself contains `502 Bad Gateway` inside its `<h1>`,
+ * so a body-only message would otherwise be read as a status-bearing one. The
+ * HTML/gateway marker is required as well, so a vendor body that happens to
+ * mention a 5xx is never mistaken for the edge's page.
+ */
+const EDGE_STATUS_AT_START_RE = /^(\d{3})(?![a-z0-9])/i;
+/** Our own rewrite names the status again (`… HTTP 502 …`), so an already-rewritten message classifies too. */
+const EDGE_STATUS_IN_REWRITE_RE = /^modelarts:[\s\S]*?\bHTTP (\d{3})\b/;
+const EDGE_STATUSES = new Set([500, 502, 503, 504, 520, 524, 525]);
+const GATEWAY_HTML_RE = /<\s*(?:!doctype|html|head|body|title|center|h1)\b|CloudWAF|Bad Gateway|Gateway Time-?out|Service Unavailable/i;
+
+/** A ModelArts/APIG code means MaaS answered — the vendor rewrites own that message. */
+const VENDOR_CODE_RE = /ModelArts\.\d{5}|APIG\.\d{4}/;
+
+/** The edge's 5xx status, when the message really carries one in status position. */
+function edgeStatus(message: string): number | undefined {
+  const atStart = EDGE_STATUS_AT_START_RE.exec(message)?.[1];
+  const inRewrite = EDGE_STATUS_IN_REWRITE_RE.exec(message)?.[1];
+  const raw = atStart ?? inRewrite;
+  if (raw === undefined) return undefined;
+  const status = Number.parseInt(raw, 10);
+  return EDGE_STATUSES.has(status) ? status : undefined;
+}
 
 /** Idempotence sentinel for every rewrite below. */
 const SENTINEL = `${PROVIDER_ID}:`;
@@ -140,6 +177,46 @@ export function clarifyInvalidModelError(errorMessage: string): string | undefin
   );
 }
 
+/**
+ * Edge 5xx (CloudWAF's HTML page). Says what it is and what not to do: the key
+ * is not the problem, so `/login` and rotation are wasted effort; the status
+ * token is kept in our own sentence as well as in the appended original, because
+ * pi classifies retryability from the composed string and dropping `502` would
+ * silently turn a transient edge flap into a permanent error (S33).
+ *
+ * Rate limits are vetoed and a vendor code disables the rewrite: a 429 is never
+ * an edge 5xx, and a ModelArts envelope has a real cause the other rewrites name
+ * better.
+ */
+export function clarifyGatewayError(errorMessage: string): string | undefined {
+  const trimmed = errorMessage.trim();
+  if (alreadyRewritten(trimmed)) return undefined;
+  if (RATE_LIMIT_RE.test(trimmed)) return undefined;
+  if (VENDOR_CODE_RE.test(trimmed)) return undefined;
+  const status = edgeStatus(trimmed);
+  if (status === undefined || !GATEWAY_HTML_RE.test(trimmed)) return undefined;
+  return (
+    `${SENTINEL} the MaaS edge answered HTTP ${status} with an HTML page (CloudWAF, the gateway in ` +
+    `front of MaaS — measured 2026-11-28, nine turns of one session, byte-identical): the request ` +
+    `never reached the model backend, so the API key is fine and nothing needs rotating. This is ` +
+    `transient — pi retries a 5xx turn on its own and the plugin re-issues each request at the ` +
+    `transport first; if it persists for more than a couple of minutes, switch region ` +
+    `(${REGION_ENV_VAR}=cn|hk) or model. Original: ${errorMessage}`
+  );
+}
+
+/**
+ * True for an error this layer classifies as an edge 5xx — on the raw message and
+ * on our own rewritten one, so `turn_end` (which reads the already-replaced
+ * message) can pick the right help entry.
+ */
+export function isGatewayError(errorMessage: string | undefined): boolean {
+  if (typeof errorMessage !== "string") return false;
+  const trimmed = errorMessage.trim();
+  if (RATE_LIMIT_RE.test(trimmed) || VENDOR_CODE_RE.test(trimmed)) return false;
+  return edgeStatus(trimmed) !== undefined && GATEWAY_HTML_RE.test(trimmed);
+}
+
 /** Ordered rewrite chain; first match wins. Pure. */
 export function rewriteErrorMessage(errorMessage: string): string | null {
   const overflow = normalizeOverflowError(errorMessage);
@@ -148,6 +225,7 @@ export function rewriteErrorMessage(errorMessage: string): string | null {
     clarifyAuthError(errorMessage) ??
     clarifyNoAccessError(errorMessage) ??
     clarifyInvalidModelError(errorMessage) ??
+    clarifyGatewayError(errorMessage) ??
     null
   );
 }
