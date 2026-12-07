@@ -1,6 +1,6 @@
 {
   "name": "@rarogcmex/pi-huawei-modelarts",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Huawei ModelArts MaaS provider for pi — two region-scoped hosts (CN Guiyang / HK), curated chat catalog with measured caps, Bearer API-key auth with region switch, live /v2/models overlay, readable ModelArts error layer, and transparent re-issue of the edge's 5xx HTML pages (CloudWAF).",
   "type": "module",
   "license": "MIT",
