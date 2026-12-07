@@ -1,5 +1,5 @@
 {
-  "name": "pi-huawei-modelarts",
+  "name": "@rarogcmex/pi-huawei-modelarts",
   "version": "0.2.0",
   "description": "Huawei ModelArts MaaS provider for pi — two region-scoped hosts (CN Guiyang / HK), curated chat catalog with measured caps, Bearer API-key auth with region switch, live /v2/models overlay, readable ModelArts error layer, and transparent re-issue of the edge's 5xx HTML pages (CloudWAF).",
   "type": "module",
@@ -7,6 +7,14 @@
   "engines": {
     "node": ">=22.19.0"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/RarogCmex/pi-huawei-modelarts.git"
+  },
+  "bugs": {
+    "url": "https://github.com/RarogCmex/pi-huawei-modelarts/issues"
+  },
+  "homepage": "https://github.com/RarogCmex/pi-huawei-modelarts#readme",
   "keywords": [
     "pi-package",
     "pi",
@@ -35,5 +43,8 @@
     "@earendil-works/pi-coding-agent": {
       "optional": true
     }
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

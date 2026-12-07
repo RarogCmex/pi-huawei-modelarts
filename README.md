@@ -220,7 +220,7 @@ entry if the budget still runs out.
   on the wire, `reasoning=0` in parsed usage); bad key through the adapter →
   81003, rewritten, non-retryable. Ledger: 18 rows appended to
   `research/providers/huawei-modelarts/raw/build-ledger.json`.
-- **2026-11-27, real pi 1.6.1**: `pi install <path>` into a clean HOME;
+- **2026-11-27, real pi 1.6.1**: `pi install git:github.com/RarogCmex/pi-huawei-modelarts@main` into a clean HOME;
   `pi --list-models` shows 4 ids (hk) / 8 ids (cn) with the right windows, caps
   and thinking/image flags; `pi -p --model modelarts/glm-5.2 --thinking off` →
   `OK` on hk and `pi -p --model modelarts/deepseek-v4.1-flash --thinking off` →
